@@ -1043,7 +1043,18 @@ export class ProjectsController {
       while (true) {
         response = await fetch(`${compilerUrl}/compile`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            // Who the compile is for, so the admin panel can show it (the compiler trusts these only with the internal token).
+            ...(process.env.COMPILER_INTERNAL_SECRET
+              ? {
+                  'X-Internal-Token': process.env.COMPILER_INTERNAL_SECRET,
+                  'X-Request-Source': 'editor',
+                  'X-TeXeR-User': String(userId),
+                  'X-TeXeR-Project': uid,
+                }
+              : {}),
+          },
           body: JSON.stringify(compilePayload),
           signal: AbortSignal.timeout(COMPILER_TIMEOUT_MS),
         });

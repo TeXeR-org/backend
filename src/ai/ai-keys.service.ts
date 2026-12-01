@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Anthropic from '@anthropic-ai/sdk';
+import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   cleanKey,
@@ -66,6 +67,7 @@ export class AiKeysService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    private readonly audit: AuditService,
   ) {}
 
   get production(): boolean {
@@ -140,6 +142,9 @@ export class AiKeysService {
     const credentials: Credentials = { provider, key, ...base };
     const models = await this.fetchModels(credentials);
     const sealed = sealSecret(key, secret);
+    const had = await this.prisma.client.aiProviderKey.count({
+      where: { userId, provider },
+    });
     const row = await this.prisma.client.aiProviderKey.upsert({
       where: { userId_provider: { userId, provider } },
       create: {
@@ -161,6 +166,14 @@ export class AiKeysService {
       at: Date.now(),
       models,
     });
+    // The admin panel counts keys linked and removed over time from these (never the key itself).
+    void this.audit.log({
+      userId,
+      action: had ? 'ai_key.replace' : 'ai_key.add',
+      resource: 'ai_provider_key',
+      resourceId: provider,
+      metadata: { provider },
+    });
     return {
       provider,
       last4: row.last4,
@@ -181,6 +194,13 @@ export class AiKeysService {
       if (k.startsWith(`${userId}:${provider}:`)) this.models.delete(k);
     if (!count)
       throw new NotFoundException('There is no key for that provider.');
+    void this.audit.log({
+      userId,
+      action: 'ai_key.remove',
+      resource: 'ai_provider_key',
+      resourceId: provider,
+      metadata: { provider },
+    });
     // A default that pointed at this provider no longer can.
     await this.prisma.client.aiPreference.updateMany({
       where: { userId, provider },

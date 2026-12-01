@@ -18,6 +18,7 @@ import { AuditService } from '../audit/audit.service';
 import { PlatformAiService } from '../ai/platform-ai.service';
 import { EMAIL_STATUSES } from '../email/email-events';
 import { AdminActionsService, type Actor } from './admin-actions.service';
+import { AdminCompilerService, RECORD_SORTS } from './admin-compiler.service';
 import { AdminGuard } from './admin.guard';
 import {
   AUDIT_SORTS,
@@ -50,7 +51,48 @@ export class AdminController {
     private readonly actions: AdminActionsService,
     private readonly audit: AuditService,
     private readonly platformAi: PlatformAiService,
+    private readonly compiler: AdminCompilerService,
   ) {}
+
+  /** A change to a compiler client: root only, written to the audit log as done, failed, or refused. */
+  private async clientChange<T>(
+    request: AdminRequest,
+    action: string,
+    resourceId: string,
+    run: () => Promise<T>,
+    details?: (result: T) => Record<string, unknown>,
+  ): Promise<T> {
+    const entry = {
+      userId: request.admin.id,
+      action,
+      resource: 'compiler_client',
+      resourceId,
+      ipAddress: request.ip,
+      userAgent: request.headers['user-agent'],
+    };
+    if (!request.admin.root) {
+      void this.audit.log({
+        ...entry,
+        outcome: 'blocked',
+        metadata: { reason: 'not root' },
+      });
+      throw new ForbiddenException(
+        'Only the root administrator can issue, change, or revoke compiler keys',
+      );
+    }
+    try {
+      const result = await run();
+      void this.audit.log({ ...entry, metadata: details?.(result) });
+      return result;
+    } catch (error) {
+      void this.audit.log({
+        ...entry,
+        outcome: 'failure',
+        metadata: { reason: (error as Error).message },
+      });
+      throw error;
+    }
+  }
 
   /** Runs one change to account `id` and writes it to the audit log, as done or as refused. */
   private async change<T>(
@@ -361,6 +403,116 @@ export class AdminController {
   @Get('emails/:id')
   email(@Param('id', ParseIntPipe) id: number) {
     return this.admin.email(id);
+  }
+
+  /** The compiler over `days` (1 to 365): compiles, outcomes, timing, who compiles, and the clients with their use. */
+  @Get('compiler')
+  compilerOverview(@Query('days') days?: string) {
+    return this.compiler.overview(int(days, 30, 1, 365));
+  }
+
+  /** What the compiler is doing now: running and waiting compiles, with their accounts and projects. */
+  @Get('compiler/live')
+  compilerLive() {
+    return this.compiler.live();
+  }
+
+  /** Finished compiles, one page at a time. */
+  @Get('compiler/records')
+  compilerRecords(
+    @Query('client') client?: string,
+    @Query('outcome') outcome?: string,
+    @Query('engine') engine?: string,
+    @Query('userId') userId?: string,
+    @Query('search') search?: string,
+    @Query('sort') sort?: string,
+    @Query('order') order?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.compiler.records({
+      client: client || undefined,
+      outcome: outcome || undefined,
+      engine: engine || undefined,
+      userId: userId
+        ? int(userId, 0, 1, Number.MAX_SAFE_INTEGER) || undefined
+        : undefined,
+      search: search?.trim().slice(0, 64) || undefined,
+      sort: oneOf(RECORD_SORTS, sort) ?? 'finishedAt',
+      order: order === 'asc' ? 'asc' : 'desc',
+      page: int(page, 1, 1, 100000),
+      limit: int(limit, 50, 1, 200),
+    });
+  }
+
+  /** Root only: a new client and its key, shown in this answer and never again. */
+  @Post('compiler/clients')
+  createCompilerClient(
+    @Req() request: AdminRequest,
+    @Body() body: { name?: unknown; rateLimit?: unknown; note?: unknown },
+  ) {
+    return this.clientChange(
+      request,
+      'admin.compiler_client.create',
+      typeof body.name === 'string' ? body.name : '',
+      () => this.compiler.create(body, request.admin.id),
+      (r) => ({
+        name: r.client.name,
+        rateLimit: r.client.rateLimit,
+        keyPrefix: r.client.keyPrefix,
+      }),
+    );
+  }
+
+  /** Root only: a client's limit or note. */
+  @Put('compiler/clients/:id')
+  updateCompilerClient(
+    @Req() request: AdminRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { rateLimit?: unknown; note?: unknown },
+  ) {
+    return this.clientChange(
+      request,
+      'admin.compiler_client.update',
+      String(id),
+      () => this.compiler.update(id, body),
+      (r) => ({ name: r.name, rateLimit: r.rateLimit }),
+    );
+  }
+
+  /** Root only: a new key for a client; the old one stops working within seconds. */
+  @Post('compiler/clients/:id/rotate')
+  rotateCompilerClient(
+    @Req() request: AdminRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.clientChange(
+      request,
+      'admin.compiler_client.rotate',
+      String(id),
+      () => this.compiler.rotate(id),
+      (r) => ({ name: r.client.name, keyPrefix: r.client.keyPrefix }),
+    );
+  }
+
+  /** Root only: revoke a client's key. */
+  @Delete('compiler/clients/:id')
+  revokeCompilerClient(
+    @Req() request: AdminRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.clientChange(
+      request,
+      'admin.compiler_client.revoke',
+      String(id),
+      () => this.compiler.revoke(id),
+    );
+  }
+
+  /** Keys people have linked (AI providers, TeXeR API keys, connected AI tools): counts and history, never a key. */
+  @Get('keys')
+  keys(@Query('days') days?: string) {
+    return this.admin.keys(int(days, 30, 7, 365));
   }
 
   @Get('system')

@@ -191,6 +191,165 @@ export class AdminService {
     });
   }
 
+  /** Audit events of one action per day over `days`, the empty days filled in. */
+  private async eventsPerDay(
+    action: string,
+    days: number,
+  ): Promise<DayCount[]> {
+    return this.perDay(
+      Prisma.sql`audit_logs`,
+      days,
+      Prisma.sql`AND action = ${action}`,
+    );
+  }
+
+  /**
+   * Every key people have linked, counted, never shown: their own AI provider keys (Axya runs on them), their TeXeR API keys, and the AI tools they connected over MCP (OAuth grants). Totals now, by provider or tool, how many go unused, per-day series of keys linked and removed (removals counted from the audit log, so from when it began recording them), and the latest changes with their accounts.
+   */
+  async keys(days: number) {
+    const db = this.db;
+    const monthAgo = new Date(Date.now() - 30 * DAY);
+    const [
+      aiTotal,
+      aiUsers,
+      aiByProvider,
+      aiUnused,
+      aiAdded,
+      aiReplaced,
+      aiRemoved,
+      apiTotal,
+      apiUsers,
+      apiUnused,
+      apiCreated,
+      grantsLive,
+      grantUsers,
+      grantsByClient,
+      grantsCreated,
+      grantsRevoked,
+      events,
+    ] = await Promise.all([
+      db.aiProviderKey.count(),
+      db.aiProviderKey.findMany({
+        distinct: ['userId'],
+        select: { userId: true },
+      }),
+      db.aiProviderKey.groupBy({ by: ['provider'], _count: true }),
+      db.aiProviderKey.count({
+        where: { OR: [{ lastUsedAt: null }, { lastUsedAt: { lt: monthAgo } }] },
+      }),
+      this.perDay(Prisma.sql`ai_provider_keys`, days),
+      this.eventsPerDay('ai_key.replace', days),
+      this.eventsPerDay('ai_key.remove', days),
+      db.apiKey.count(),
+      db.apiKey.findMany({ distinct: ['userId'], select: { userId: true } }),
+      db.apiKey.count({
+        where: { OR: [{ lastUsedAt: null }, { lastUsedAt: { lt: monthAgo } }] },
+      }),
+      this.perDay(Prisma.sql`api_keys`, days),
+      db.oAuthGrant.count({
+        where: { revokedAt: null, refreshExpiresAt: { gt: new Date() } },
+      }),
+      db.oAuthGrant.findMany({
+        where: { revokedAt: null, refreshExpiresAt: { gt: new Date() } },
+        distinct: ['userId'],
+        select: { userId: true },
+      }),
+      db.oAuthGrant.groupBy({
+        by: ['clientId'],
+        where: { revokedAt: null, refreshExpiresAt: { gt: new Date() } },
+        _count: true,
+      }),
+      this.perDay(Prisma.sql`oauth_grants`, days),
+      this.eventsPerDay('oauth.revoke', days),
+      db.auditLog.findMany({
+        where: {
+          action: {
+            in: [
+              'ai_key.add',
+              'ai_key.replace',
+              'ai_key.remove',
+              'oauth.approve',
+              'oauth.revoke',
+            ],
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 20,
+        select: {
+          id: true,
+          action: true,
+          resourceId: true,
+          userId: true,
+          createdAt: true,
+        },
+      }),
+    ]);
+    const eventUserIds = [
+      ...new Set(
+        events.map((e) => e.userId).filter((id): id is number => id !== null),
+      ),
+    ];
+    const eventUsers = eventUserIds.length
+      ? await db.user.findMany({
+          where: { id: { in: eventUserIds } },
+          select: { id: true, email: true, name: true },
+        })
+      : [];
+    const who = new Map<number, { email: string; name: string }>(
+      eventUsers.map((u) => [u.id, u] as const),
+    );
+    const clients = grantsByClient.length
+      ? await db.oAuthClient.findMany({
+          where: { id: { in: grantsByClient.map((g) => g.clientId) } },
+          select: { id: true, name: true },
+        })
+      : [];
+    const clientName = new Map(clients.map((c) => [c.id, c.name ?? c.id]));
+    const tally = <T>(rows: T[], name: (r: T) => string, n: (r: T) => number) =>
+      rows
+        .map((r) => ({ name: name(r), count: n(r) }))
+        .sort((a, b) => b.count - a.count);
+    return {
+      days,
+      ai: {
+        total: aiTotal,
+        accounts: aiUsers.length,
+        unused30d: aiUnused,
+        byProvider: tally(
+          aiByProvider,
+          (r) => r.provider,
+          (r) => r._count,
+        ),
+        series: { linked: aiAdded, replaced: aiReplaced, removed: aiRemoved },
+      },
+      api: {
+        total: apiTotal,
+        accounts: apiUsers.length,
+        unused30d: apiUnused,
+        series: { created: apiCreated },
+      },
+      tools: {
+        connected: grantsLive,
+        accounts: grantUsers.length,
+        byTool: tally(
+          grantsByClient,
+          (r) => clientName.get(r.clientId) ?? r.clientId,
+          (r) => r._count,
+        ),
+        series: { connected: grantsCreated, revoked: grantsRevoked },
+      },
+      recent: events.map((e) => ({
+        id: e.id,
+        action: e.action,
+        provider: e.resourceId,
+        userId: e.userId,
+        email: (e.userId && who.get(e.userId)?.email) || null,
+        name: (e.userId && who.get(e.userId)?.name) || null,
+        createdAt: e.createdAt,
+      })),
+    };
+  }
+
   /**
    * Email (Resend): what was sent and what happened to it, from the webhook's records. Totals by furthest status and by kind over `days`, three daily series, and one page of messages, newest first. Sign-in emails never have a subject here (it held the code), and any code-like number in other subjects is masked when stored.
    */
