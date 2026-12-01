@@ -172,7 +172,7 @@ export class BillingService {
 
     const subscription = await this.initializeCustomer(userId);
 
-    const successUrl = `${siteUrls().frontend}/billing?success=true`;
+    const successUrl = `${siteUrls().frontend}/settings/billing?success=true`;
 
     if (stubbed) {
       // No Stripe: treat checkout as paid. Apply the plan now, so the dev
@@ -202,7 +202,7 @@ export class BillingService {
       subscription.stripeCustomerId,
       priceId,
       successUrl,
-      `${siteUrls().frontend}/billing?canceled=true`,
+      `${siteUrls().frontend}/settings/billing?canceled=true`,
     );
 
     return { sessionId: session.id, url: session.url };
@@ -212,7 +212,7 @@ export class BillingService {
   async createPortalSession(userId: number) {
     if (!this.plansActive && !(await this.paysThroughStripe(userId))) throw new ServiceUnavailableException(PLANS_PAUSED);
     const subscription = await this.initializeCustomer(userId);
-    const returnUrl = `${siteUrls().frontend}/billing`;
+    const returnUrl = `${siteUrls().frontend}/settings/billing`;
 
     if (this.stripeService.isStubbed) {
       return { url: returnUrl };
