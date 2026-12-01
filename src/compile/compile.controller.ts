@@ -57,7 +57,7 @@ export class CompileController {
     const started = Date.now();
     const result = body.project_uid
       ? await this.compileProject(userId, body.project_uid, body.engine)
-      : await this.compileSource(body.source ?? '', body.engine);
+      : await this.compileSource(body.source ?? '', body.engine, userId);
     const compileTimeMs =
       typeof result.duration === 'number' && result.duration > 0
         ? result.duration
@@ -122,6 +122,7 @@ export class CompileController {
   private async compileSource(
     source: string,
     engine?: string,
+    userId?: number,
   ): Promise<CompilerResult> {
     const compilerUrl = siteUrls().compiler;
     if (!compilerUrl) {
@@ -137,7 +138,13 @@ export class CompileController {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(secret ? { 'X-Internal-Token': secret } : {}),
+          ...(secret
+            ? {
+                'X-Internal-Token': secret,
+                'X-Request-Source': 'api',
+                ...(userId ? { 'X-TeXeR-User': String(userId) } : {}),
+              }
+            : {}),
         },
         body: JSON.stringify({
           files: [{ path: 'main.tex', content: source }],

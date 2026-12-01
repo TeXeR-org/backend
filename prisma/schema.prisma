@@ -847,3 +847,50 @@ model OAuthGrant {
   @@index([userId])
   @@map("oauth_grants")
 }
+
+/// Another project allowed to use TeXeR's compiler with its own key (Axya, …). Only the key's hash is kept: the key itself is shown once, when it is issued. The compiler gets the list from the API and checks a presented key against these hashes.
+model CompilerClient {
+  id          Int       @id @default(autoincrement())
+  /// lowercase letters, digits, - and _, as in logs and the X-Compiler-Client header.
+  name        String    @unique
+  /// sha256 of the key, hex.
+  keyHash     String    @unique
+  /// The key's first characters (ck_ and a few more), to tell keys apart in the panel.
+  keyPrefix   String
+  /// Compiles a minute.
+  rateLimit   Int       @default(60)
+  note        String?
+  createdById Int?
+  createdAt   DateTime  @default(now())
+  rotatedAt   DateTime?
+  revokedAt   DateTime?
+  lastUsedAt  DateTime?
+
+  @@map("compiler_clients")
+}
+
+/// One compile the compiler ran, as it reported it: who asked (TeXeR's editor and previews, a named client, or anonymous), with what engine, how long it waited and ran, and how it ended. Never the document.
+model CompileRecord {
+  id         Int      @id @default(autoincrement())
+  /// The compiler's own id for the job.
+  jobId      String   @unique
+  /// "texer" for TeXeR's own compiles, a CompilerClient's name, or "anonymous".
+  client     String
+  /// What part of TeXeR asked: editor, tikz-preview, prebuild, api.
+  source     String?
+  engine     String
+  userId     Int?
+  projectUid String?
+  /// success, failure (TeX errors), timeout, or error (the compiler's own).
+  outcome    String
+  queuedMs   Int
+  durationMs Int
+  files      Int      @default(0)
+  startedAt  DateTime
+  finishedAt DateTime
+
+  @@index([finishedAt])
+  @@index([client, finishedAt])
+  @@index([userId, finishedAt])
+  @@map("compile_records")
+}

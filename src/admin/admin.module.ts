@@ -5,6 +5,7 @@ import { BillingModule } from '../billing/billing.module';
 import { CollaborationModule } from '../collaboration/collaboration.module';
 import { UsersModule } from '../users/users.module';
 import { AdminActionsService } from './admin-actions.service';
+import { AdminCompilerService } from './admin-compiler.service';
 import { AdminAuthController } from './admin-auth.controller';
 import { AdminController } from './admin.controller';
 import { AdminGuard } from './admin.guard';
@@ -20,6 +21,12 @@ import { RootAdmin } from './root-admin';
     AiModule,
   ],
   controllers: [AdminAuthController, AdminController],
-  providers: [AdminService, AdminActionsService, AdminGuard, RootAdmin],
+  providers: [
+    AdminService,
+    AdminActionsService,
+    AdminCompilerService,
+    AdminGuard,
+    RootAdmin,
+  ],
 })
 export class AdminModule {}
